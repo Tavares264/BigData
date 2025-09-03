@@ -1,0 +1,87 @@
+version: '3.8'
+
+networks:
+  spark-kafka-net:
+    driver: bridge
+
+services:
+  # Zookeeper: Necessário para o Kafka gerenciar seu estado.
+  zookeeper:
+    image: bitnami/zookeeper:3.9
+    ports:
+      - "2181:2181"
+    environment:
+      - ALLOW_ANONYMOUS_LOGIN=yes
+    networks:
+      - spark-kafka-net
+
+  # Kafka: O broker de mensageria.
+  kafka:
+    image: bitnami/kafka:3.7
+    ports:
+      - "9092:9092"   # Listener para comunicação interna (dentro da rede Docker)
+      - "29092:29092" # Listener para comunicação externa (do seu computador para o container)
+    depends_on:
+      - zookeeper
+    environment:
+      # Conecta ao Zookeeper
+      - KAFKA_CFG_ZOOKEEPER_CONNECT=zookeeper:2181
+      # Permite comunicação sem autenticação (para ambiente de desenvolvimento)
+      - ALLOW_PLAINTEXT_LISTENER=yes
+      # Configura os listeners para acesso interno e externo
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,EXTERNAL://:29092
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      - KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      - KAFKA_CFG_INTER_BROKER_LISTENER_NAME=PLAINTEXT
+    networks:
+      - spark-kafka-net
+
+  # Spark Master: O nó principal do cluster Spark.
+  spark-master:
+    image: bitnami/spark:3.5.0
+    ports:
+      - "8080:8080" # UI Web do Spark Master
+      - "7077:7077" # Porta para os workers se conectarem
+    environment:
+      - SPARK_MODE=master
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=no
+    networks:
+      - spark-kafka-net
+
+  # Spark Worker: O nó de trabalho que executa as tarefas.
+  spark-worker:
+    image: bitnami/spark:3.5.0
+    depends_on:
+      - spark-master
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_MEMORY=1G
+      - SPARK_WORKER_CORES=1
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+      - SPARK_LOCAL_STORAGE_ENCRYPTION_ENABLED=no
+    networks:
+      - spark-kafka-net
+
+  # Jupyter Lab: Ambiente interativo com PySpark para desenvolver e testar.
+  jupyter-lab:
+    image: jupyter/pyspark-notebook:spark-3.5.0
+    ports:
+      - "8888:8888" # UI do Jupyter Lab
+      - "4040:4040" # UI dos Jobs do Spark
+    depends_on:
+      - spark-master
+      - kafka
+    volumes:
+      - ./notebooks:/home/jovyan/work # Mapeia uma pasta local para persistir seus notebooks
+    environment:
+      - SPARK_MASTER=spark://spark-master:7077
+      - JUPYTER_TOKEN=SPARK # Token para acessar o Jupyter
+      # Adiciona o conector Spark-Kafka. A versão deve ser compatível com a do Spark.
+      - SPARK_OPTS=--packages org.apache.spark:spark-sql-kafka-0-10_2.12:3.5.0
+    networks:
+      - spark-kafka-net
+
